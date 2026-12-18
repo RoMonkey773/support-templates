@@ -728,12 +728,13 @@
             </div>
             
             <div class="form-group">
-                <label class="form-label">Текст</label>
+                <label class="form-label">Текст <span style="font-weight:400; opacity:0.7;">(выдели фрагмент и нажми Ctrl+Shift+F — исправится мгновенно)</span></label>
                 <textarea class="form-textarea" id="templateText"></textarea>
             </div>
             
             <div class="modal-actions">
                 <button class="btn btn-primary" onclick="saveTemplate()">💾 Сохранить</button>
+                <button class="btn btn-secondary" onclick="correctTextInField(document.getElementById('templateText'))">⚡ Исправить текст</button>
                 <button class="btn btn-secondary" onclick="closeModal('templateModal')">Отмена</button>
             </div>
         </div>
@@ -1265,7 +1266,106 @@
             if (e.key === 'Escape') {
                 document.querySelectorAll('.modal').forEach(m => m.classList.remove('active'));
             }
+            // Хоткей мгновенного исправления текста: Ctrl+Shift+F (или Cmd+Shift+F на Mac)
+            if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.code === 'KeyF' || e.key === 'F' || e.key === 'ф' || e.key === 'Ф')) {
+                const active = document.activeElement;
+                if (active && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT')) {
+                    e.preventDefault();
+                    correctTextInField(active);
+                } else {
+                    showToast('Поставь курсор в поле с текстом', 'error');
+                }
+            }
         });
+
+        // ============ МИГОВЫЙ КОРРЕКТОР ТЕКСТА ============
+        // Словарь часто встречающихся ошибок (ключи — строчные, замена подстраивается под регистр)
+        const SPELL_FIXES = [
+            ['прывет', 'привет'], ['превед', 'привет'],
+            ['здраствуйте', 'здравствуйте'], ['здрастьвуйте', 'здравствуйте'], ['здрасьте', 'здравствуйте'],
+            ['сколька', 'сколько'], ['щас', 'сейчас'], ['спосибо', 'спасибо'], ['пасибо', 'спасибо'],
+            ['пожалуста', 'пожалуйста'], ['пажалуста', 'пожалуйста'],
+            ['извините за опечатки', ''],
+            ['напишете', 'напишите'], ['понесли', 'нанесли'], ['идикация', 'утилизация'],
+            ['кароче,', 'короче,'], ['кароче', 'короче'], ['нчево', 'ничего'], ['нихочу', 'не хочу'], ['незнаю', 'не знаю'],
+            ['разберешся', 'разберёшься'], ['положила', 'положили'],
+            ['сегодняшний день', 'сегодня'], ['в данный момент времени', 'сейчас'],
+            ['произвести замену', 'заменить'], ['осуществить доставку', 'доставить'],
+            ['является явным', 'явный'], ['по причине того что', 'потому что'],
+            ['к сожалению не', 'к сожалению, не'],
+            ['будим', 'будем'], ['виноватых', 'виноват'], ['оплаченно', 'оплачено'],
+            ['возврата средств не возможен', 'возврат средств невозможен'],
+            ['не возможен', 'невозможен'],
+            ['денежные средства', 'средства'], ['стоимость услуги составляет', 'стоит'],
+        ];
+
+        // Фразовые замены: сначала более длинные, чтобы не перекрывались короткими
+        const PHRASE_FIXES = SPELL_FIXES
+            .filter(([w, r]) => r && w.includes(' '))
+            .sort((a, b) => b[0].length - a[0].length);
+        const WORD_FIXES = SPELL_FIXES.filter(([w, r]) => r && w.trim().split(/\s+/).length === 1);
+
+        function matchCase(sample, replacement) {
+            if (!replacement) return replacement;
+            if (sample === sample.toUpperCase() && /[А-ЯЁA-Z]/.test(sample)) {
+                return replacement.toUpperCase();
+            }
+            if (sample[0] === sample[0]?.toUpperCase()) {
+                return replacement[0].toUpperCase() + replacement.slice(1);
+            }
+            return replacement;
+        }
+
+        function fixWord(w) {
+            const bare = w.replace(/^[^а-яёА-ЯЁa-zA-Z]+|[^а-яёА-ЯЁa-zA-Z]+$/g, '');
+            if (!bare) return w;
+            const lower = bare.toLowerCase().replace(/ё/g, 'е');
+            for (const [wrong, right] of WORD_FIXES) {
+                if (lower === wrong.replace(/ё/g, 'е')) {
+                    return w.replace(bare, matchCase(bare, right));
+                }
+            }
+            return w;
+        }
+
+        function fixPunctuation(s) {
+            s = s.replace(/\s{2,}/g, ' ');
+            s = s.replace(/\s+([,.!?;:])/g, '$1');
+            s = s.replace(/([,.!?;:])(?=[^\s,.!?;:])/g, '$1 ');
+            s = s.replace(/,{2,}/g, ',');
+            s = s.replace(/!(?!!)\s*!/g, '!!');
+            s = s.replace(/\?\s*\?/g, '??');
+            s = s.replace(/(^|[.!?]\s+|\n)([а-я])/g, (m, p, c) => p + c.toUpperCase());
+            return s.trim();
+        }
+
+        function correctText(text) {
+            let t = text.replace(/[ \t]+\n/g, '\n');
+            // Фразовые замены (по смыслу), регистронезависимо, с сохранением регистра начала
+            for (const [wrong, right] of PHRASE_FIXES) {
+                t = t.replace(new RegExp(wrong.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'),
+                    m => matchCase(m, right));
+            }
+            t = t.split('\n').map(line => line.split(/(\s+)/).map(fixWord).join('')).join('\n');
+            t = t.split('\n').map(fixPunctuation).join('\n');
+            return t;
+        }
+
+        function correctTextInField(el) {
+            const start = el.selectionStart ?? 0;
+            const end = el.selectionEnd ?? 0;
+            const full = el.value;
+            const hasSelection = end > start && full.slice(start, end).trim().length > 0;
+            const target = hasSelection ? full.slice(start, end) : full;
+            const fixed = correctText(target);
+            if (fixed === target) {
+                showToast(hasSelection ? 'Выделенный текст уже корректен ✨' : 'Текст уже корректен ✨');
+                return;
+            }
+            el.value = full.slice(0, start) + fixed + full.slice(end);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            showToast('Текст исправлен ⚡');
+        }
         
         generateStars();
         loadData();
